@@ -39,6 +39,59 @@
     }
   }
 
+  // Some setup steps get their content from the desktop app, so they have no
+  // Continue button here. This small Next button moves to the next step.
+  var ONBOARDING_STEPS = [
+    'welcome',
+    'authentication',
+    'team',
+    'tabs',
+    'browser-import',
+    'companion-name',
+    'workplace',
+    'use-cases',
+    'ai-history-import',
+    'integrations',
+    'launch'
+  ];
+
+  function goToNextStep() {
+    var path = window.location.pathname;
+    var current = path.indexOf('/onboarding/') === 0 ? path.slice('/onboarding/'.length) : '';
+    var at = ONBOARDING_STEPS.indexOf(current);
+    var next = at >= 0 ? ONBOARDING_STEPS[at + 1] : 'workplace';
+    if (!next) {
+      markOnboardingComplete();
+      return;
+    }
+    settings.activeStep = next;
+    saveSettings();
+    window.location.reload();
+  }
+
+  function addNextButton() {
+    if (window.location.pathname.indexOf('/onboarding') !== 0) return;
+    if (document.getElementById('web-next-step')) return;
+    var button = document.createElement('button');
+    button.id = 'web-next-step';
+    button.type = 'button';
+    button.textContent = 'Next';
+    button.style.cssText =
+      'position:fixed;left:50%;bottom:24px;transform:translateX(-50%);' +
+      'z-index:2147483647;height:44px;' +
+      'padding:0 24px;border-radius:9999px;border:1px solid rgba(0,0,0,0.12);' +
+      'background:#111;color:#fff;font:500 15px/1 system-ui,sans-serif;' +
+      'box-shadow:0 6px 20px rgba(0,0,0,0.18);cursor:pointer';
+    button.addEventListener('click', goToNextStep);
+    document.body.appendChild(button);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', addNextButton);
+  } else {
+    addNextButton();
+  }
+
   // First screen: a new visitor starts the setup. A returning visitor goes
   // straight to the app, so onboarding shows only the first time.
   (function firstScreen() {
@@ -306,6 +359,9 @@
           saveSettings();
         }
         return Promise.resolve({ success: true });
+      }
+      if (name === 'integration:get-connections') {
+        return Promise.resolve({ integrations: [] });
       }
       if (name === 'dialog:pick-directory') return Promise.resolve({ canceled: true });
       if (name === 'app:get-file-icon') return Promise.resolve(null);
