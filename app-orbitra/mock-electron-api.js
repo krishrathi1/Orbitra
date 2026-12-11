@@ -66,7 +66,7 @@
     }
     settings.activeStep = next;
     saveSettings();
-    window.location.reload();
+    window.location.href = '/onboarding/' + next;
   }
 
   function addNextButton() {
