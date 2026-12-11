@@ -50,7 +50,39 @@
     }
   })();
 
-  var companion = { seed: null, appearance: null, name: null };
+  var COMPANION_KEY = 'orbitra:web:companion';
+  var DEFAULT_SEED = 'local-demo-seed';
+
+  function loadCompanion() {
+    try {
+      var raw = window.localStorage.getItem(COMPANION_KEY);
+      if (raw) return JSON.parse(raw) || {};
+    } catch (e) {}
+    return {};
+  }
+
+  var companion = loadCompanion();
+  if (!companion.seed) companion.seed = DEFAULT_SEED;
+  if (companion.appearance === undefined) companion.appearance = null;
+  if (companion.name === undefined) companion.name = null;
+
+  function saveCompanion() {
+    try {
+      window.localStorage.setItem(COMPANION_KEY, JSON.stringify(companion));
+    } catch (e) {}
+  }
+
+  // The renderer reads a full companion record back after every save. If a
+  // save returns no visualsSeed or appearance, the 3D character goes blank.
+  function companionRecord() {
+    return {
+      id: 'local-companion',
+      visualsSeed: companion.seed,
+      appearance: companion.appearance,
+      name: companion.name,
+      personality: companion.personality || 'normal'
+    };
+  }
 
   var user = {
     id: 'local-user',
@@ -108,12 +140,27 @@
       if (name === 'auth:is-admin') return Promise.resolve({ isAdmin: false });
       if (name === 'auth:get-access') return Promise.resolve(access);
       if (name === 'onboarding:ensure-onboarding-companion') {
-        return Promise.resolve({
-          id: 'local-companion',
-          visualsSeed: companion.seed || 'local-demo-seed',
-          appearance: companion.appearance,
-          name: companion.name
-        });
+        var ensured = companionRecord();
+        saveCompanion();
+        return Promise.resolve(ensured);
+      }
+      if (name === 'onboarding:update-companion-customization') {
+        var patch = payload || {};
+        if (patch.visualsSeed) companion.seed = patch.visualsSeed;
+        if (patch.appearance !== undefined) companion.appearance = patch.appearance;
+        if (patch.name !== undefined) companion.name = patch.name;
+        if (patch.companionPersonality) companion.personality = patch.companionPersonality;
+        saveCompanion();
+        return Promise.resolve(companionRecord());
+      }
+      if (name === 'onboarding:generate-companion-name') {
+        return Promise.resolve({ name: 'Ori' });
+      }
+      if (name === 'onboarding:get-pending-hire') {
+        return Promise.resolve({ companion: null });
+      }
+      if (name === 'onboarding:clear-pending-hire') {
+        return Promise.resolve({ success: true });
       }
       if (name === 'settings:get') {
         var key = payload && payload.key;
@@ -141,7 +188,7 @@
           success: true,
           companion: null,
           draft: {
-            visualsSeed: companion.seed || 'local-demo-seed',
+            visualsSeed: companion.seed,
             appearance: companion.appearance,
             name: companion.name
           }
@@ -149,9 +196,10 @@
       }
       if (q && q.domain === 'onboarding' && q.action === 'saveCompanionPreview') {
         var p = q.payload || {};
-        companion.seed = p.visualsSeed || companion.seed;
-        companion.appearance = p.appearance !== undefined ? p.appearance : companion.appearance;
-        companion.name = p.name !== undefined ? p.name : companion.name;
+        if (p.visualsSeed) companion.seed = p.visualsSeed;
+        if (p.appearance !== undefined) companion.appearance = p.appearance;
+        if (p.name !== undefined) companion.name = p.name;
+        saveCompanion();
         return Promise.resolve({ success: true });
       }
       return Promise.resolve({ success: true, value: null });
