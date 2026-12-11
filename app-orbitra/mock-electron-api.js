@@ -84,12 +84,6 @@
     };
   }
 
-  var user = {
-    id: 'local-user',
-    email: 'local@example.com',
-    name: 'Local User',
-    emailVerified: true
-  };
   var access = {
     hasAccess: true,
     hasBeenInvited: true,
@@ -98,6 +92,90 @@
     offboarded: false,
     legalGate: null
   };
+
+  // ---- Local sign-in ----------------------------------------------------
+  // The real app delegates auth to the Electron main process. Here the account
+  // lives in the browser so the sign-in screens can be used and checked.
+  var AUTH_KEY = 'orbitra:web:auth';
+  var listeners = {};
+
+  function emit(channel, payload) {
+    var list = listeners[channel];
+    if (!list) return;
+    list.slice().forEach(function (fn) {
+      try {
+        fn(payload);
+      } catch (e) {
+        console.error('[mock] listener failed for ' + channel, e);
+      }
+    });
+  }
+
+  var stateListeners = {};
+
+  function emitState(topic, key, state) {
+    var subscriptionKey = topic + ':' + key;
+    var list = stateListeners[subscriptionKey];
+    if (!list) return;
+    list.slice().forEach(function (fn) {
+      try {
+        fn({ topic: topic, key: key, subscriptionKey: subscriptionKey, state: state });
+      } catch (e) {
+        console.error('[mock] state listener failed for ' + subscriptionKey, e);
+      }
+    });
+  }
+
+  function loadAuth() {
+    try {
+      var raw = window.localStorage.getItem(AUTH_KEY);
+      if (raw) return JSON.parse(raw) || {};
+    } catch (e) {}
+    return {};
+  }
+
+  var auth = loadAuth();
+
+  function saveAuth() {
+    try {
+      window.localStorage.setItem(AUTH_KEY, JSON.stringify(auth));
+    } catch (e) {}
+  }
+
+  function makeUser(email) {
+    return {
+      id: 'local-user',
+      email: email || 'local@example.com',
+      name: (email || 'local').split('@')[0],
+      emailVerified: true
+    };
+  }
+
+  function currentUser() {
+    return auth.user || null;
+  }
+
+  function setSignedIn(email, loginMethod) {
+    auth.user = makeUser(email);
+    auth.pendingEmail = null;
+    auth.pendingAttempt = null;
+    saveAuth();
+    emit('auth:update', {
+      isAuthenticated: true,
+      user: auth.user,
+      access: access,
+      loginMethod: loginMethod || 'password',
+      legalGateBinding: null
+    });
+    return { success: true };
+  }
+
+  function setSignedOut() {
+    auth.user = null;
+    saveAuth();
+    emit('auth:update', { isAuthenticated: false, user: null, access: null });
+    return { success: true };
+  }
 
   window.electronAPI = {
     getWindowId: function () { return 'web-window'; },
@@ -116,8 +194,27 @@
         if (done) markOnboardingComplete();
       }
     },
-    onEvent: unsub,
-    onIPCSignal: unsub,
+    onEvent: function (channel, cb) {
+      if (typeof cb !== 'function') return noop;
+      (listeners[channel] || (listeners[channel] = [])).push(cb);
+      return function () {
+        var list = listeners[channel];
+        if (!list) return;
+        var at = list.indexOf(cb);
+        if (at >= 0) list.splice(at, 1);
+      };
+    },
+    onIPCSignal: function (target, cb) {
+      if (typeof cb !== 'function' || !target) return noop;
+      var key = target.domain + ':' + target.type;
+      (listeners['signal:' + key] || (listeners['signal:' + key] = [])).push(cb);
+      return function () {};
+    },
+    onIPCState: function (subscriptionKey, cb) {
+      if (typeof cb !== 'function' || !subscriptionKey) return noop;
+      (stateListeners[subscriptionKey] || (stateListeners[subscriptionKey] = [])).push(cb);
+      return function () {};
+    },
     onIPCState: unsub,
     subscribeIPCSignal: noop,
     unsubscribeIPCSignal: noop,
@@ -128,17 +225,54 @@
 
     invoke: function (name, payload) {
       if (name === 'auth:get') {
+        var signedIn = currentUser();
         return Promise.resolve({
-          user: user,
-          access: access,
+          user: signedIn,
+          access: signedIn ? access : null,
           error: null,
           legalGateBinding: null,
-          pendingSignupEmail: null,
-          pendingVerificationAttemptId: null
+          pendingSignupEmail: signedIn ? null : auth.pendingEmail || null,
+          pendingVerificationAttemptId: signedIn ? null : auth.pendingAttempt || null
         });
       }
       if (name === 'auth:is-admin') return Promise.resolve({ isAdmin: false });
       if (name === 'auth:get-access') return Promise.resolve(access);
+      if (name === 'auth:password-login') {
+        return Promise.resolve(setSignedIn(payload && payload.email, 'password'));
+      }
+      if (name === 'auth:sign-up' || name === 'auth:magic-link') {
+        auth.pendingEmail = (payload && payload.email) || null;
+        auth.pendingAttempt = 'local-attempt';
+        saveAuth();
+        emit('auth:waiting-for-verification', {
+          email: auth.pendingEmail,
+          attemptId: auth.pendingAttempt
+        });
+        return Promise.resolve({
+          success: true,
+          pendingVerificationAttemptId: auth.pendingAttempt
+        });
+      }
+      if (name === 'auth:resend-verification-email') {
+        auth.pendingAttempt = 'local-attempt';
+        saveAuth();
+        return Promise.resolve({
+          success: true,
+          pendingVerificationAttemptId: auth.pendingAttempt
+        });
+      }
+      if (name === 'auth:verify-otp') {
+        return Promise.resolve(setSignedIn(payload && payload.email, 'otp'));
+      }
+      if (name === 'auth:oauth-login' || name === 'auth:oauth-login-in-default-browser') {
+        return Promise.resolve(setSignedIn(null, 'oauth'));
+      }
+      if (name === 'auth:sign-out') return Promise.resolve(setSignedOut());
+      if (name === 'app:open-external-url') {
+        // No real browser handoff on the web: finish the local sign-in instead.
+        setTimeout(function () { setSignedIn(null, 'browser'); }, 800);
+        return Promise.resolve({ success: true });
+      }
       if (name === 'onboarding:ensure-onboarding-companion') {
         var ensured = companionRecord();
         saveCompanion();
@@ -180,8 +314,39 @@
     },
 
     invokeIPCQuery: function (q) {
+      if (q && q.domain === 'auth') {
+        // The desktop sign-in handoff has no main process here. Report a
+        // finished handoff, and sign the visitor in shortly after the click.
+        if (
+          q.action === 'startDesktopOnboardingAuth' ||
+          q.action === 'retryDesktopOnboardingAuth' ||
+          q.action === 'switchDesktopOnboardingAccount' ||
+          q.action === 'openDesktopOnboardingAuth'
+        ) {
+          setTimeout(function () { setSignedIn(null, 'browser'); }, 800);
+          return Promise.resolve({ status: 'opening' });
+        }
+        if (q.action === 'getDesktopOnboardingAuthStatus') {
+          return Promise.resolve({
+            status: currentUser() ? 'complete' : 'idle'
+          });
+        }
+        if (q.action === 'loadSignupLegalBundle') {
+          return Promise.resolve({ documents: [], revision: 1 });
+        }
+      }
       if (q && q.domain === 'onboarding' && q.action === 'resumeSetup') {
-        return Promise.resolve({ success: true, formData: null });
+        return Promise.resolve({
+          success: true,
+          formData: null,
+          activeStep: settings.activeStep || 'welcome'
+        });
+      }
+      if (q && q.domain === 'onboarding' && q.action === 'saveStep') {
+        var stepPayload = q.payload || {};
+        settings.activeStep = stepPayload.nextStep || stepPayload.step || settings.activeStep;
+        saveSettings();
+        return Promise.resolve({ success: true });
       }
       if (q && q.domain === 'onboarding' && q.action === 'getCompanionPreview') {
         return Promise.resolve({
@@ -205,6 +370,23 @@
       return Promise.resolve({ success: true, value: null });
     }
   };
+
+  // The sign-in step asks the desktop app to open a browser tab. There is no
+  // main process here, so the same button finishes a local sign-in instead.
+  document.addEventListener(
+    'click',
+    function (event) {
+      var el = event.target && event.target.closest ? event.target.closest('button') : null;
+      if (!el) return;
+      var label = (el.innerText || '').trim();
+      if (/(Open|Try again) in your browser/i.test(label)) {
+        setTimeout(function () {
+          setSignedIn(null, 'browser');
+        }, 600);
+      }
+    },
+    true
+  );
 
   window.__dialogBridge = {
     showConfirm: function (message) { return window.confirm(message); },
